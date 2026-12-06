@@ -1,0 +1,46 @@
+name: Refresh World Bank benchmarks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/refresh-benchmarks.yml'
+  schedule:
+    - cron: '15 8 1 * *'
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch latest available benchmarks
+        shell: python
+        run: |
+          import json, urllib.request, datetime
+          def get(path):
+              with urllib.request.urlopen("https://api.worldbank.org/v2/" + path, timeout=60) as r:
+                  return json.load(r)[1]
+          countries = get("country?format=json&per_page=400")
+          names = {r["id"]: r["name"] for r in countries if r["region"]["value"] != "Aggregates"}
+          year = datetime.date.today().year
+          rows = get(f"country/all/indicator/SP.DYN.LE00.IN?format=json&date={year-12}:{year}&per_page=10000")
+          latest = {}
+          for r in rows:
+              code = r["countryiso3code"]
+              value = r["value"]
+              if code in names and isinstance(value, (float, int)) and 0 < value < 125:
+                  y = int(r["date"])
+                  if code not in latest or y > latest[code]["year"]:
+                      latest[code] = {"id": code, "name": names[code], "value": value, "year": y}
+          if len(latest) < 150:
+              raise RuntimeError("Unexpectedly incomplete dataset; keeping previous snapshot")
+          with open("benchmarks.json", "w") as f:
+              json.dump({"source":"World Bank SP.DYN.LE00.IN","countries":sorted(latest.values(),key=lambda r:r["name"])}, f, ensure_ascii=False, separators=(",",":"))
+      - name: Commit changed snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add benchmarks.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Refresh World Bank benchmark snapshot"
+          git push
